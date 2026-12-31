@@ -12,6 +12,10 @@
 	for portability to macOS and other shell environments.
 	Contributed by Bernie Innocenti (PR #17).
 
+	* static/aligned_alloc.c, include/stdlib.h, NEW_FUNCTIONS: Add
+	aligned_alloc() to libc.a using malloc() and memalign(), preserving
+	compatibility with existing ixemul.library versions (PR #18).
+
 2026-12-29  Jörgen Johansson
 
 	* string/bcopy.c (bcopy): Simplify address alignment checks
@@ -27,12 +31,6 @@
 	Preserve the 16-byte and 32-byte unrolled main loops, overlap
 	safety and the 68000/68010 implementation. Also applies to
 	memmove(), which calls bcopy().
-
-2026-12-27  Bernie Innocenti
-
-	* static/aligned_alloc.c, include/stdlib.h, NEW_FUNCTIONS: Add
-	aligned_alloc() to libc.a using malloc() and memalign(), preserving
-	compatibility with existing ixemul.library versions (PR #18).
 
 2026-12-23  Jörgen Johansson
 
