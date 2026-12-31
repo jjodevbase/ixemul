@@ -12,9 +12,10 @@
 	for portability to macOS and other shell environments.
 	Contributed by Bernie Innocenti (PR #17).
 
-	* static/aligned_alloc.c, include/stdlib.h, NEW_FUNCTIONS: Add
-	aligned_alloc() to libc.a using malloc() and memalign(), preserving
-	compatibility with existing ixemul.library versions (PR #18).
+	* static/aligned_alloc.c, include/stdlib.h, NEW_FUNCTIONS:
+	Add aligned_alloc() to libc.a using malloc() and memalign(),
+	preserving compatibility with existing ixemul.library versions.
+	Contributed by Bernie Innocenti (PR #18).
 
 2026-12-29  Jörgen Johansson
 
