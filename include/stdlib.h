@@ -38,6 +38,14 @@
 /*
  * stdlib.h,v
  *
+ * Revision 1.7  2026/12/31  Bernie Innocenti
+ *
+ *  Add the aligned_alloc() declaration (PR #18).
+ *
+ * Revision 1.6  2026/12/31  ChatGPT modifications (JJ)
+ *
+ *  Add the POSIX qsort_r() declaration.
+ *
  * Revision 1.5  2026/12/06  ChatGPT modifications (JJ)
  *
  *  Declare abort() and exit() as non-returning functions so GCC
@@ -149,8 +157,13 @@ char	*getenv __P((const char *));
 long	 labs __P((long));
 ldiv_t	 ldiv __P((long, long));
 void	*malloc __P((size_t));
+void	*aligned_alloc __P((size_t, size_t));
 void	 qsort __P((void *, size_t, size_t,
 	    int (*)(const void *, const void *)));
+#if !defined(_ANSI_SOURCE)
+void	 qsort_r __P((void *, size_t, size_t,
+	    int (*)(const void *, const void *, void *), void *));
+#endif
 int	 rand __P((void));
 void	*realloc __P((void *, size_t));
 void	*reallocarray __P((void *, size_t, size_t));

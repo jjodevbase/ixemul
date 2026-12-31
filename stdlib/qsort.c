@@ -29,6 +29,14 @@
  */
 
 /*
+ * Revision 1.2  2026/12/31  ChatGPT modifications (JJ)
+ *
+ * Restore NetBSD's POSIX qsort_r() interface and use the same sorting
+ * implementation for qsort() via a C89-compatible comparator wrapper.
+ * Pass the context through all comparisons and recursive calls without
+ * casting a function pointer to void *. Preserve the revision 1.1
+ * alignment and element-size checks.
+ *
  * Revision 1.1  2026/11/11  ChatGPT modifications (JJ)
  *
  * Adapt NetBSD qsort.c revision 1.24 (2025) for ixemul and GCC 2.95.3.
@@ -98,16 +106,16 @@ qsort_swapfunc(char *a, char *b, size_t n, int swaptype)
 
 static char *
 qsort_med3(char *a, char *b, char *c,
-    int (*cmp)(const void *, const void *))
+    int (*cmp)(const void *, const void *, void *), void *cookie)
 {
-  return cmp(a, b) < 0 ?
-      (cmp(b, c) < 0 ? b : (cmp(a, c) < 0 ? c : a)) :
-      (cmp(b, c) > 0 ? b : (cmp(a, c) < 0 ? a : c));
+  return cmp(a, b, cookie) < 0 ?
+      (cmp(b, c, cookie) < 0 ? b : (cmp(a, c, cookie) < 0 ? c : a)) :
+      (cmp(b, c, cookie) > 0 ? b : (cmp(a, c, cookie) < 0 ? a : c));
 }
 
 void
-qsort(void *a, size_t n, size_t es,
-    int (*cmp)(const void *, const void *))
+qsort_r(void *a, size_t n, size_t es,
+    int (*cmp)(const void *, const void *, void *), void *cookie)
 {
   char *pa, *pb, *pc, *pd, *pl, *pm, *pn;
   size_t d, r, s;
@@ -122,7 +130,7 @@ loop:
   if (n < 7)
     {
       for (pm = (char *)a + es; pm < (char *)a + n * es; pm += es)
-        for (pl = pm; pl > (char *)a && cmp(pl - es, pl) > 0;
+        for (pl = pm; pl > (char *)a && cmp(pl - es, pl, cookie) > 0;
              pl -= es)
           QS_SWAP(pl, pl - es);
       return;
@@ -134,18 +142,18 @@ loop:
   if (n > 40)
     {
       d = (n / 8) * es;
-      pl = qsort_med3(pl, pl + d, pl + 2 * d, cmp);
-      pm = qsort_med3(pm - d, pm, pm + d, cmp);
-      pn = qsort_med3(pn - 2 * d, pn - d, pn, cmp);
+      pl = qsort_med3(pl, pl + d, pl + 2 * d, cmp, cookie);
+      pm = qsort_med3(pm - d, pm, pm + d, cmp, cookie);
+      pn = qsort_med3(pn - 2 * d, pn - d, pn, cmp, cookie);
     }
-  pm = qsort_med3(pl, pm, pn, cmp);
+  pm = qsort_med3(pl, pm, pn, cmp, cookie);
   QS_SWAP(a, pm);
 
   pa = pb = (char *)a + es;
   pc = pd = (char *)a + (n - 1) * es;
   for (;;)
     {
-      while (pb <= pc && (cmp_result = cmp(pb, a)) <= 0)
+      while (pb <= pc && (cmp_result = cmp(pb, a, cookie)) <= 0)
         {
           if (cmp_result == 0)
             {
@@ -154,7 +162,7 @@ loop:
             }
           pb += es;
         }
-      while (pb <= pc && (cmp_result = cmp(pc, a)) >= 0)
+      while (pb <= pc && (cmp_result = cmp(pc, a, cookie)) >= 0)
         {
           if (cmp_result == 0)
             {
@@ -184,7 +192,7 @@ loop:
       if (s > es)
         {
           if (r > es)
-            qsort(a, r / es, es, cmp);
+            qsort_r(a, r / es, es, cmp, cookie);
           a = pn - s;
           n = s / es;
           goto loop;
@@ -195,11 +203,28 @@ loop:
       if (r > es)
         {
           if (s > es)
-            qsort(pn - s, s / es, es, cmp);
+            qsort_r(pn - s, s / es, es, cmp, cookie);
           n = r / es;
           goto loop;
         }
     }
+}
+
+typedef int (*qsort_cmp_t)(const void *, const void *);
+
+static int
+qsort_cmpnocookie(const void *a, const void *b, void *cookie)
+{
+  qsort_cmp_t cmp = *(qsort_cmp_t *)cookie;
+
+  return cmp(a, b);
+}
+
+void
+qsort(void *a, size_t n, size_t es,
+    int (*cmp)(const void *, const void *))
+{
+  qsort_r(a, n, es, qsort_cmpnocookie, &cmp);
 }
 
 #undef QS_MIN

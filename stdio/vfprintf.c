@@ -35,6 +35,14 @@
  */
 
 /*
+ * Revision 1.19  2026/12/23  ChatGPT modifications (JJ)
+ *
+ *    Add the C99 hh integer length modifier. Fetch promoted int
+ *    arguments and convert them to signed or unsigned char before
+ *    formatting. Handle %hhn with a signed char pointer to avoid
+ *    writing a short into a one-byte object.
+ *    Preserve the existing h, l, ll, q, j, z and t handling.
+ *
  * Revision 1.18  2026/09/28  ChatGPT modifications (JJ)
  *
  *    Add C99 integer length modifiers z, j and t.
@@ -174,6 +182,7 @@ static int exponent __P((char *, int, int));
 #define	SHORTINT	0x040		/* short integer */
 #define	ZEROPAD		0x080		/* zero (as opposed to blank) pad */
 #define FPT		0x100		/* Floating point number */
+#define	CHARINT		0x200		/* char integer (hh) */
 int
 vfprintf(fp, fmt0, ap)
 	FILE *fp;
@@ -260,18 +269,20 @@ vfprintf(fp, fmt0, ap)
 }
 
 	/*
-	 * To extend shorts properly, we need both signed and unsigned
-	 * argument extraction methods.
+	 * To extend shorts and chars properly, we need both signed and
+	 * unsigned argument extraction methods.
 	 */
 #define	SARG() \
 	(flags&QUADINT ? va_arg(ap, quad_t) : \
 	    flags&LONGINT ? va_arg(ap, long) : \
 	    flags&SHORTINT ? (long)(short)va_arg(ap, int) : \
+	    flags&CHARINT ? (long)(signed char)va_arg(ap, int) : \
 	    (long)va_arg(ap, int))
 #define	UARG() \
 	(flags&QUADINT ? va_arg(ap, u_quad_t) : \
 	    flags&LONGINT ? va_arg(ap, u_long) : \
 	    flags&SHORTINT ? (u_long)(u_short)va_arg(ap, int) : \
+	    flags&CHARINT ? (u_long)(unsigned char)va_arg(ap, int) : \
 	    (u_long)va_arg(ap, u_int))
 
 	/* sorry, fprintf(read_only_file, "") returns EOF, not 0 */
@@ -382,7 +393,12 @@ reswitch:	switch (ch) {
 			goto rflag;
 #endif
 		case 'h':
-			flags |= SHORTINT;
+			if (*fmt == 'h') {
+				fmt++;
+				flags |= CHARINT;
+			} else {
+				flags |= SHORTINT;
+			}
 			goto rflag;
 		case 'l':
 			if (*fmt == 'l') {
@@ -506,6 +522,8 @@ reswitch:	switch (ch) {
 				*va_arg(ap, long *) = ret;
 			else if (flags & SHORTINT)
 				*va_arg(ap, short *) = ret;
+			else if (flags & CHARINT)
+				*va_arg(ap, signed char *) = ret;
 			else
 				*va_arg(ap, int *) = ret;
 			continue;	/* no output */

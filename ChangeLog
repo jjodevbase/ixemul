@@ -1,8 +1,48 @@
-2026-12-22  Jörgen Johansson
+2026-12-31  Jörgen Johansson
 
-	* utils/ixstack.c: Include <stddef.h> before defining
-	_SIZE_T to prevent suppression of the size_t declaration
-	with modern GCC. Preserve GCC 2.x compatibility.
+	* stdlib/qsort.c, include/stdlib.h, include/sys/syscall.def,
+	NEW_FUNCTIONS: Add the POSIX qsort_r() interface at vector 660.
+	Use the same sorting implementation for qsort() and qsort_r().
+	Pass the context through all comparisons and recursive calls.
+	Retain alignment checks, size guards and C89 compatibility.
+
+	* general/Makefile.in, ixnet/Makefile.in, library/Makefile.in,
+	stdio/Makefile.in, stdlib/Makefile.in, string/Makefile.in:
+	Generate source include lists with printf instead of echo -e
+	for portability to macOS and other shell environments.
+	Contributed by Bernie Innocenti (PR #17).
+
+2026-12-29  Jörgen Johansson
+
+	* string/bcopy.c (bcopy): Simplify address alignment checks
+	and reuse the existing byte remainder loops for small copies.
+	On 68020/68030 and 68040, retain the matching modulo-4
+	alignment strategy for copies of at least 16 bytes, using
+	direct byte and word copies instead of counted alignment
+	loops. On 68060, align the destination for copies of at least
+	64 bytes regardless of source alignment, using direct byte
+	and word copies. Remove source alignment checks and optimize
+	the longword remainder with seven unrolled MOVE.L instructions
+	and a PC-relative indexed jump, skipped if no longwords remain.
+	Preserve the 16-byte and 32-byte unrolled main loops, overlap
+	safety and the 68000/68010 implementation. Also applies to
+	memmove(), which calls bcopy().
+
+2026-12-27  Bernie Innocenti
+
+	* static/aligned_alloc.c, include/stdlib.h, NEW_FUNCTIONS: Add
+	aligned_alloc() to libc.a using malloc() and memalign(), preserving
+	compatibility with existing ixemul.library versions (PR #18).
+
+2026-12-23  Jörgen Johansson
+
+	* stdio/vfprintf.c: Add the C99 hh integer length modifier.
+	Fetch promoted int arguments and convert them to signed or
+	unsigned char before formatting. Handle %hhn with a signed
+	char pointer to avoid overwriting adjacent bytes. Preserve
+	the existing h, l, ll, q, j, z and t handling.
+
+2026-12-22  Jörgen Johansson
 
 	* string/bcopy.c (bcopy): Align the destination to a 4-byte
 	boundary on the 68060 for copies larger than 16 bytes.

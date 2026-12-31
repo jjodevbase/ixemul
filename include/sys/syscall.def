@@ -690,3 +690,5 @@ SYSTEM_CALL (gmtime_r,657)
 SYSTEM_CALL (localtime_r,658)
 /* sincos with the arguments of glibc, newlib and the BSDs */
 SYSTEM_CALL (sincos,659)
+/* reentrant sorting */
+SYSTEM_CALL (qsort_r,660)

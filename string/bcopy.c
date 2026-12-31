@@ -22,12 +22,59 @@
  */
 
 /*
- * Revision 1.4  2026/12/22  ChatGPT modifications (JJ)
+ * Revision 1.7  2026/12/29  ChatGPT modifications (JJ)
  *
- *   Align the destination to a longword boundary on the 68060
- *   before copying blocks longer than 16 bytes. Copy a byte or
- *   word as needed at the start of a forward copy or the end of
- *   a backward copy. Deduct those bytes before the existing loop.
+ *   Replace counted alignment loops on 68020/68030 and 68040
+ *   with direct byte and word copies, deducting the alignment
+ *   count once. Preserve the existing modulo-4 alignment policy
+ *   for copies of at least 16 bytes.
+ *
+ *   Simplify 68060 alignment by replacing the previous 16- and
+ *   64-byte thresholds with a single 64-byte threshold for
+ *   destination alignment, regardless of source alignment.
+ *   Use direct byte and word copies and eliminate source
+ *   alignment checks and counted alignment loops.
+ *
+ *   Optimize 68060 longword remainder handling using seven
+ *   unrolled MOVE.L instructions and a PC-relative indexed jump.
+ *   Skip the jump when no longwords remain.
+ *
+ * Revision 1.6  2026/12/26  Claude/ChatGPT modifications (JJ)
+ *
+ *   Simplify forward and backward alignment routing on 68060.
+ *   Move the mixed-alignment length check inline and remove the
+ *   out-of-line branch stubs. Preserve the 64-byte threshold,
+ *   destination alignment strategy, and all copy loops.
+ *
+ * Revision 1.5  2026/12/24  ChatGPT modifications (JJ)
+ *
+ *   On 68060, also align the destination when address residues
+ *   differ and the copy is at least 64 bytes. Reuse the existing
+ *   forward and backward alignment loops. The source remains
+ *   unaligned during the longword copy in this case.
+ *
+ * Revision 1.4  2026/12/23  ChatGPT modifications (JJ)
+ *
+ *   Use the common modulo-4 alignment strategy on 68060 as on
+ *   68020/68030 and 68040 for forward and backward copies of at
+ *   least 16 bytes.
+ *
+ *   Check destination alignment first in all three implementations.
+ *   Enter the longword path directly when the destination is already
+ *   aligned; otherwise check for matching source alignment.
+ *   Skip the pre-pass when alignments differ.
+ *
+ *   Compute the number of alignment bytes once, deduct it from
+ *   the remaining length and use a counted byte loop.
+ *
+ *   Reuse remainder byte loops for 1-3 byte copies and eliminate
+ *   duplicate small-copy loops. Preserve the existing 16-byte
+ *   (68020/68030 and 68040) and 32-byte (68060) unrolled loops,
+ *   overlap-safe copying, and the 68000/68010 implementation.
+ *
+ *  The address alignment optimizations were inspired in part by
+ *  the m68k memmove implementation in AmigaPorts newlib, which
+ *  is derived from the public-domain libnix bcopy implementation.
  *
  * Revision 1.3  2026/10/20  ChatGPT modifications (JJ)
  *
@@ -84,7 +131,8 @@
  *      when src/dst share modulo-4 alignment; 4-longword unroll.
  *
  * 68060:
- *      060 routine; aligns the destination for copies over 16 bytes;
+ *      060 routine; aligns the destination at 64 bytes and up,
+ *      regardless of source alignment.
  *      8-longword unroll.
  *
  * All variants:
@@ -141,7 +189,8 @@
  *
  * Notes:
  *      - 68060-only
- *      - aligns the destination for copies over 16 bytes
+ *      - aligns the destination for copies of at least 64 bytes
+ *      - uses direct byte/word copies for alignment, without source checks
  *      - uses 8-longword unrolled loops for large blocks
  *      - uses only caller-saved registers: d0/d1/a0/a1
  */
@@ -163,10 +212,10 @@ asm("
 
 .forward:
         cmpl    #4,d1                /* 1-3 bytes: use byte loop */
-        blo     .f_small
+        blo     .f_b_loop
 
-        cmpl    #16,d1
-        bls     .f_lw_entry
+        cmpl    #64,d1               /* align dst for len >= 64 */
+        blo     .f_lw_entry
 
         movl    a1,d0                /* destination alignment */
         btst    #0,d0
@@ -200,21 +249,25 @@ asm("
 
 .f_lw_rem:
         /*
-         * d1 still holds the byte count for this phase.
-         * Remaining longwords after 32-byte / 8-longword blocks:
-         *     (d1 >> 2) & 7
-         * d1 is not decremented by the 32-byte block loop.
+         * d1 holds the byte count after any pre-alignment.
+         * Bits 2-4 give the remaining longwords after 32-byte blocks.
+         * Each MOVE.L below is exactly two bytes. Jump backwards
+         * from the tail label by two bytes per remaining longword.
          */
-
         movl    d1,d0
-        lsrl    #2,d0                /* longword count */
-        andl    #7,d0
+        andl    #28,d0
         beq     .f_tail
+        lsrl    #1,d0
+        negl    d0
+        jmp     pc@(.f_tail,d0:w)
 
-.f_lw_loop:
         movl    a0@+,a1@+
-        subql   #1,d0
-        bne     .f_lw_loop
+        movl    a0@+,a1@+
+        movl    a0@+,a1@+
+        movl    a0@+,a1@+
+        movl    a0@+,a1@+
+        movl    a0@+,a1@+
+        movl    a0@+,a1@+
 
 .f_tail:
         andl    #3,d1                /* remaining bytes */
@@ -224,14 +277,7 @@ asm("
         movb    a0@+,a1@+
         subql   #1,d1
         bne     .f_b_loop
-        bra     .done
-
-.f_small:
-.f_small_loop:
-        movb    a0@+,a1@+
-        subql   #1,d1
-        bne     .f_small_loop
-        bra     .done
+        rts
 
 /* ------------------------------------------------------------------ */
 /* Backward copy                                                      */
@@ -242,10 +288,10 @@ asm("
         addl    d1,a1                /* dst end */
 
         cmpl    #4,d1                /* 1-3 bytes: use byte loop */
-        blo     .b_small
+        blo     .b_b_loop
 
-        cmpl    #16,d1
-        bls     .b_lw_entry
+        cmpl    #64,d1               /* align dst for len >= 64 */
+        blo     .b_lw_entry
 
         movl    a1,d0                /* destination alignment */
         btst    #0,d0
@@ -279,21 +325,25 @@ asm("
 
 .b_lw_rem:
         /*
-         * d1 still holds the byte count for this phase.
-         * Remaining backward longwords after 32-byte / 8-longword blocks:
-         *     (d1 >> 2) & 7
-         * d1 is not decremented by the 32-byte block loop.
+         * d1 holds the byte count after any pre-alignment.
+         * Bits 2-4 give the remaining longwords after 32-byte blocks.
+         * Each MOVE.L below is exactly two bytes. Jump backwards
+         * from the tail label by two bytes per remaining longword.
          */
-
         movl    d1,d0
-        lsrl    #2,d0                /* longword count */
-        andl    #7,d0
+        andl    #28,d0
         beq     .b_tail
+        lsrl    #1,d0
+        negl    d0
+        jmp     pc@(.b_tail,d0:w)
 
-.b_lw_loop:
         movl    a0@-,a1@-
-        subql   #1,d0
-        bne     .b_lw_loop
+        movl    a0@-,a1@-
+        movl    a0@-,a1@-
+        movl    a0@-,a1@-
+        movl    a0@-,a1@-
+        movl    a0@-,a1@-
+        movl    a0@-,a1@-
 
 .b_tail:
         andl    #3,d1
@@ -303,13 +353,6 @@ asm("
         movb    a0@-,a1@-
         subql   #1,d1
         bne     .b_b_loop
-        bra     .done
-
-.b_small:
-.b_small_loop:
-        movb    a0@-,a1@-
-        subql   #1,d1
-        bne     .b_small_loop
 
 .done:
         rts
@@ -348,32 +391,30 @@ bcforw_040:
         cmpl    #16,d1              /* small block */
         blo     bcf_small_040
 
-        /*
-         * Try to get 4-byte alignment when src and dst share alignment.
-         * If (a0 - a1) & 3 != 0, skip alignment and still use
-         * longword copy. 040 tolerates unaligned longwords.
-         */
-        movl    a0,d0
-        subl    a1,d0
-        andl    #3,d0
-        bne     bcf_noalign_040     /* different alignment -> no pre-align */
-
-        /* src and dst share low 2 bits, align dst and thus src to 4 */
+        /* An aligned destination needs no pre-pass. */
         movl    a1,d0
-        andl    #3,d0
-        beq     bcf_lw_entry_040    /* already 4-byte aligned */
+        andb    #3,d0
+        beq     bcf_lw_entry_040
 
-bcf_align_loop_040:
-        movb    a0@+,a1@+           /* copy byte until dst 4-byte aligned */
-        subql   #1,d1
-        beq     bcdone_bcopy_040
+        /* Low address bits must match to align both pointers. */
+        subl    a0,d0
+        andb    #3,d0
+        bne     bcf_lw_entry_040
+
         movl    a1,d0
-        andl    #3,d0
-        bne     bcf_align_loop_040
+        negl    d0
+        andl    #3,d0               /* (-dst) & 3: bytes to align */
+        subl    d0,d1               /* deduct all alignment bytes once */
+
+        lsrl    #1,d0               /* Z: 1 byte; C: odd count */
+        beq     bcf_align_byte_040
+        bcc     bcf_align_word_040
+        movb    a0@+,a1@+           /* 3 bytes: byte, then word */
+bcf_align_word_040:
+        movw    a0@+,a1@+
         bra     bcf_lw_entry_040
-
-bcf_noalign_040:
-        /* No shared alignment: still do longwords, but without pre-align. */
+bcf_align_byte_040:
+        movb    a0@+,a1@+
 
 bcf_lw_entry_040:
         movl    d1,d0
@@ -390,7 +431,7 @@ bcf_lw_unroll_040:
 
 bcf_lw_rem_040:
         /*
-         * d1 still holds the original byte count.
+         * d1 holds the remaining byte count after any pre-align bytes.
          * It is not decremented by the 16-byte block loop.
          * Remaining forward longwords after 16-byte / 4-longword blocks:
          *     (d1 >> 2) & 3
@@ -408,7 +449,7 @@ bcf_lw_loop_040:
 
 bcf_tail_040:
         /*
-         * d1 still holds the original byte count.
+         * d1 holds the remaining byte count after any pre-align bytes.
          * Tail bytes are:
          *     d1 & 3
          */
@@ -420,17 +461,12 @@ bcf_b_loop_040:
         movb    a0@+,a1@+           /* copy byte */
         subql   #1,d1
         bne     bcf_b_loop_040
-        bra     bcdone_bcopy_040
+        rts
 
 bcf_small_040:
         cmpl    #4,d1               /* 1-3 bytes: use byte loop */
         bhs     bcf_lw_entry_040    /* 4-15 bytes: use longword/remainder path */
-
-bcf_small_loop_040:
-        movb    a0@+,a1@+           /* small forward copy */
-        subql   #1,d1
-        bne     bcf_small_loop_040
-        bra     bcdone_bcopy_040
+        bra     bcf_b_loop_040      /* reuse byte remainder loop */
 
 /* ------------------------------------------------------------------ */
 /* Backward copy: src < dst                                           */
@@ -443,28 +479,29 @@ bcback_040:
         cmpl    #16,d1              /* small block */
         blo     bcb_small_040
 
-        /*
-         * Same alignment strategy as forward copy, but backwards.
-         */
-        movl    a0,d0
-        subl    a1,d0
-        andl    #3,d0
-        bne     bcb_noalign_040     /* different alignment -> no pre-align */
-
+        /* An aligned destination needs no pre-pass. */
         movl    a1,d0
-        andl    #3,d0
+        andb    #3,d0
         beq     bcb_lw_entry_040
 
-bcb_align_loop_040:
-        movb    a0@-,a1@-           /* copy byte until dst 4-byte aligned */
-        subql   #1,d1
-        beq     bcdone_bcopy_040
-        movl    a1,d0
-        andl    #3,d0
-        bne     bcb_align_loop_040
-        bra     bcb_lw_entry_040
+        /* Low address bits must match to align both pointers. */
+        subl    a0,d0
+        andb    #3,d0
+        bne     bcb_lw_entry_040
 
-bcb_noalign_040:
+        movl    a1,d0
+        andl    #3,d0               /* dst_end & 3: bytes to align */
+        subl    d0,d1               /* deduct all alignment bytes once */
+
+        lsrl    #1,d0               /* Z: 1 byte; C: odd count */
+        beq     bcb_align_byte_040
+        bcc     bcb_align_word_040
+        movb    a0@-,a1@-           /* 3 bytes: byte, then word */
+bcb_align_word_040:
+        movw    a0@-,a1@-
+        bra     bcb_lw_entry_040
+bcb_align_byte_040:
+        movb    a0@-,a1@-
 
 bcb_lw_entry_040:
         movl    d1,d0
@@ -481,7 +518,7 @@ bcb_lw_unroll_040:
 
 bcb_lw_rem_040:
         /*
-         * d1 still holds the original byte count.
+         * d1 holds the remaining byte count after any pre-align bytes.
          * It is not decremented by the 16-byte block loop.
          * Remaining backward longwords after 16-byte / 4-longword blocks:
          *     (d1 >> 2) & 3
@@ -499,7 +536,7 @@ bcb_lw_loop_040:
 
 bcb_tail_040:
         /*
-         * d1 still holds the original byte count.
+         * d1 holds the remaining byte count after any pre-align bytes.
          * Tail bytes are:
          *     d1 & 3
          */
@@ -511,19 +548,14 @@ bcb_b_loop_040:
         movb    a0@-,a1@-           /* copy byte backwards */
         subql   #1,d1
         bne     bcb_b_loop_040
-        bra     bcdone_bcopy_040
+
+bcdone_bcopy_040:
+        rts
 
 bcb_small_040:
         cmpl    #4,d1               /* 1-3 bytes: use byte loop */
         bhs     bcb_lw_entry_040    /* 4-15 bytes: use longword/remainder path */
-
-bcb_small_loop_040:
-        movb    a0@-,a1@-           /* small backward copy */
-        subql   #1,d1
-        bne     bcb_small_loop_040
-
-bcdone_bcopy_040:
-        rts
+        bra     bcb_b_loop_040      /* reuse byte remainder loop */
 ");
 
 #elif BCOPY_CPU_020
@@ -559,32 +591,30 @@ bcforw_020:
         cmpl    #16,d1              /* small block? */
         blo     bcf_small_020       /* len < 16 -> small-block path */
 
-        /*
-         * Try to get 4-byte alignment when src and dst share alignment.
-         * If (a0 - a1) & 3 != 0, skip alignment and still use
-         * longword copy. 020+ tolerates unaligned longwords.
-         */
-        movl    a0,d0
-        subl    a1,d0
-        andl    #3,d0
-        bne     bcf_noalign_020     /* different alignment -> no pre-align */
-
-        /* src and dst share low 2 bits, align dst and thus src to 4 */
+        /* An aligned destination needs no pre-pass. */
         movl    a1,d0
-        andl    #3,d0
-        beq     bcf_lw_entry_020    /* already 4-byte aligned */
+        andb    #3,d0
+        beq     bcf_lw_entry_020
 
-bcf_align_loop_020:
-        movb    a0@+,a1@+           /* copy byte until dst 4-byte aligned */
-        subql   #1,d1
-        beq     bcdone_bcopy_020
+        /* Low address bits must match to align both pointers. */
+        subl    a0,d0
+        andb    #3,d0
+        bne     bcf_lw_entry_020
+
         movl    a1,d0
-        andl    #3,d0
-        bne     bcf_align_loop_020
+        negl    d0
+        andl    #3,d0               /* (-dst) & 3: bytes to align */
+        subl    d0,d1               /* deduct all alignment bytes once */
+
+        lsrl    #1,d0               /* Z: 1 byte; C: odd count */
+        beq     bcf_align_byte_020
+        bcc     bcf_align_word_020
+        movb    a0@+,a1@+           /* 3 bytes: byte, then word */
+bcf_align_word_020:
+        movw    a0@+,a1@+
         bra     bcf_lw_entry_020
-
-bcf_noalign_020:
-        /* No shared alignment: still do longwords, but without pre-align. */
+bcf_align_byte_020:
+        movb    a0@+,a1@+
 
 bcf_lw_entry_020:
         movl    d1,d0
@@ -626,18 +656,12 @@ bcf_b_loop_020:
         movb    a0@+,a1@+           /* copy remaining bytes */
         subql   #1,d1
         bne     bcf_b_loop_020
-        bra     bcdone_bcopy_020
+        rts
 
 bcf_small_020:
         cmpl    #4,d1               /* 1-3 bytes: use byte loop */
         bhs     bcf_lw_entry_020    /* 4-15 bytes: use longword/remainder path */
-
-        /* 1-3 byte forward copy */
-bcf_small_loop_020:
-        movb    a0@+,a1@+
-        subql   #1,d1
-        bne     bcf_small_loop_020
-        bra     bcdone_bcopy_020
+        bra     bcf_b_loop_020      /* reuse byte remainder loop */
 
 /* ------------------------------------------------------------------ */
 /* Backward copy: src < dst                                           */
@@ -650,28 +674,29 @@ bcback_020:
         cmpl    #16,d1              /* small block? */
         blo     bcb_small_020       /* len < 16 -> small-block path */
 
-        /*
-         * Same alignment strategy as forward copy, but backwards.
-         */
-        movl    a0,d0
-        subl    a1,d0
-        andl    #3,d0
-        bne     bcb_noalign_020     /* different alignment -> no pre-align */
-
+        /* An aligned destination needs no pre-pass. */
         movl    a1,d0
-        andl    #3,d0
+        andb    #3,d0
         beq     bcb_lw_entry_020
 
-bcb_align_loop_020:
-        movb    a0@-,a1@-           /* copy byte until dst 4-byte aligned */
-        subql   #1,d1
-        beq     bcdone_bcopy_020
-        movl    a1,d0
-        andl    #3,d0
-        bne     bcb_align_loop_020
-        bra     bcb_lw_entry_020
+        /* Low address bits must match to align both pointers. */
+        subl    a0,d0
+        andb    #3,d0
+        bne     bcb_lw_entry_020
 
-bcb_noalign_020:
+        movl    a1,d0
+        andl    #3,d0               /* dst_end & 3: bytes to align */
+        subl    d0,d1               /* deduct all alignment bytes once */
+
+        lsrl    #1,d0               /* Z: 1 byte; C: odd count */
+        beq     bcb_align_byte_020
+        bcc     bcb_align_word_020
+        movb    a0@-,a1@-           /* 3 bytes: byte, then word */
+bcb_align_word_020:
+        movw    a0@-,a1@-
+        bra     bcb_lw_entry_020
+bcb_align_byte_020:
+        movb    a0@-,a1@-
 
 bcb_lw_entry_020:
         movl    d1,d0
@@ -713,20 +738,14 @@ bcb_b_loop_020:
         movb    a0@-,a1@-           /* copy remaining bytes backwards */
         subql   #1,d1
         bne     bcb_b_loop_020
-        bra     bcdone_bcopy_020
+
+bcdone_bcopy_020:
+        rts
 
 bcb_small_020:
         cmpl    #4,d1               /* 1-3 bytes: use byte loop */
         bhs     bcb_lw_entry_020    /* 4-15 bytes: use longword/remainder path */
-
-        /* 1-3 byte backward copy */
-bcb_small_loop_020:
-        movb    a0@-,a1@-
-        subql   #1,d1
-        bne     bcb_small_loop_020
-
-bcdone_bcopy_020:
-        rts
+        bra     bcb_b_loop_020      /* reuse byte remainder loop */
 ");
 
 #else  /* BCOPY_CPU_000 */
